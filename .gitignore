@@ -1,0 +1,16 @@
+# Built binaries & local artifacts
+*.dll
+*.exe
+*.obj
+*.o
+*.pdb
+*.lib
+*.exp
+*.log
+*.zip
+*.bak
+*.tmp
+_ImmortalBody.info
+_ImmortalBody_AnimPatch.info
+__pycache__/
+*.pyc
