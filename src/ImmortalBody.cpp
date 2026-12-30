@@ -170,14 +170,16 @@ typedef void     (__fastcall *MedApplyDamageFn)(void* medSys, void* part, Damage
 typedef void     (__fastcall *MedUpdateFn)(void* medSys, float dt);
 typedef void     (__fastcall *MedGetGUIDataFn)(void* medSys, void* panel, void* a3, void* a4);
 typedef void     (__fastcall *DatapanelSetHealthTextFn)(void* panel, const MsvcStdString* caption, const MsvcStdString* tooltip);
+typedef void     (__fastcall *CombatAddIncomingAttackerFn)(void* combatClass, void* attackerHand);
 
-static CharHitByFn              g_origHitBy         = NULL;
-static CharHitByHarpoonFn       g_origHitByHarpoon  = NULL;
-static MedApplyHitFn            g_origApplyHit      = NULL;
-static MedApplyDamageFn         g_origApplyDamage   = NULL;
-static MedUpdateFn              g_origMedUpdate     = NULL;
-static MedGetGUIDataFn          g_origMedGetGUIData = NULL;
-static DatapanelSetHealthTextFn g_origSetHealthText = NULL;
+static CharHitByFn                 g_origHitBy               = NULL;
+static CharHitByHarpoonFn          g_origHitByHarpoon        = NULL;
+static MedApplyHitFn               g_origApplyHit            = NULL;
+static MedApplyDamageFn            g_origApplyDamage         = NULL;
+static MedUpdateFn                 g_origMedUpdate           = NULL;
+static MedGetGUIDataFn             g_origMedGetGUIData       = NULL;
+static DatapanelSetHealthTextFn    g_origSetHealthText       = NULL;
+static CombatAddIncomingAttackerFn g_origAddIncomingAttacker = NULL;
 
 // ---------------------------------------------------------------------------
 // Thread-Local Call Context & Re-entrancy Guard
@@ -267,6 +269,16 @@ static const uint8_t kAobSetHealthText[32] = {
     0x00, 0x48, 0xC7, 0x44, 0x24, 0x20, 0xFE, 0xFF,
     0xFF, 0xFF, 0x48, 0x89, 0x9C, 0x24, 0xA8, 0x00,
     0x00, 0x00, 0x48, 0x8B, 0x05, 0x47, 0x5A, 0x9F
+};
+
+// CombatClass::addIncomingAttacker @ 0x14060bcf0 (15-byte position-independent prologue)
+static const uint8_t kAobAddIncomingAttacker[48] = {
+    0x48, 0x89, 0x5C, 0x24, 0x08, 0x48, 0x89, 0x6C,
+    0x24, 0x10, 0x48, 0x89, 0x74, 0x24, 0x18, 0x57,
+    0x41, 0x54, 0x41, 0x55, 0x48, 0x83, 0xEC, 0x20,
+    0x8B, 0x7A, 0x08, 0x8B, 0x72, 0x0C, 0x8B, 0x6A,
+    0x10, 0x44, 0x8B, 0x62, 0x14, 0x44, 0x8B, 0x6A,
+    0x18, 0x48, 0x8D, 0x99, 0x50, 0x02, 0x00, 0x00
 };
 
 // ---------------------------------------------------------------------------
@@ -409,7 +421,7 @@ static void LoadConfig(char* outIniPath, size_t outCap) {
     g_cfg.empoweredDmgMult    = ReadIniFloat(chosen, "EmpoweredDmgMult",    2.0f, 1.0f, 20.0f);
     g_cfg.empoweredHealRatio  = ReadIniFloat(chosen, "EmpoweredHealRatio",  1.00f, 0.0f, 10.0f);
     g_cfg.enableHUD           = ReadIniInt(chosen,   "EnableHUD",           1) ? 1 : 0;
-    g_cfg.hudGapSpaces        = ClampHudGapSpaces(ReadIniInt(chosen, "HUDGapSpaces", 14));
+    g_cfg.hudWidthSpaces      = ClampHudWidthSpaces(ReadIniInt(chosen, "HUDWidthSpaces", 38));
     g_cfg.enableLogging       = ReadIniInt(chosen,   "EnableLogging",       1) ? 1 : 0;
 }
 
@@ -739,13 +751,12 @@ static void __fastcall Hook_DatapanelSetHealthText(void* panel, const MsvcStdStr
     LeaveCriticalSection(&g_stateLock);
 
     const CharacterState* pSnap = hasState ? &snap : NULL;
-    int isUnconsciousOrDead = (m[OFF_MED_UNCONCIOUS] != 0 || m[OFF_MED_DEAD] != 0) ? 1 : 0;
     const char* origCap = GetMsvcStringCStr(caption);
     const char* origTip = GetMsvcStringCStr(tooltip);
 
     char capBuf[256];
     char tipBuf[768];
-    FormatHealthTextCaption(pSnap, isUnconsciousOrDead, origCap, g_cfg.hudGapSpaces, capBuf, sizeof(capBuf));
+    FormatHealthTextCaption(pSnap, origCap, g_cfg.hudWidthSpaces, capBuf, sizeof(capBuf));
     FormatHealthTextTooltip(pSnap, &g_cfg, origTip, tipBuf, sizeof(tipBuf));
 
     MsvcStdString capView;
@@ -756,14 +767,31 @@ static void __fastcall Hook_DatapanelSetHealthText(void* panel, const MsvcStdStr
     g_origSetHealthText(panel, &capView, &tipView);
 }
 
+static void __fastcall Hook_CombatAddIncomingAttacker(void* combatClass, void* attackerHand) {
+    if (g_cfg.enabled && !g_inReflect && combatClass && g_stateLockReady) {
+        void* victim = *(void**)((uint8_t*)combatClass + OFF_COMBAT_OWNER);
+        if (victim && ((const uint8_t*)victim + OFF_CHAR_MEDSYS)[OFF_MED_DEAD] == 0) {
+            void* victimRace = NULL;
+            if (IsImmortalCharacter(victim, &victimRace)) {
+                EnterCriticalSection(&g_stateLock);
+                CharacterState* vs = FindStateLocked(victim);
+                if (vs) RefreshSpringTimer(vs);
+                LeaveCriticalSection(&g_stateLock);
+            }
+        }
+    }
+    g_origAddIncomingAttacker(combatClass, attackerHand);
+}
+
 static HookEntry g_hooks[] = {
-    { "Character::hitBy",            kAobHitBy,         sizeof(kAobHitBy),         18, (const void*)&Hook_CharacterHitBy,            NULL, NULL, {0}, 0 },
-    { "Character::hitByHarpoon",     kAobHitByHarpoon,  sizeof(kAobHitByHarpoon),  20, (const void*)&Hook_CharacterHitByHarpoon,     NULL, NULL, {0}, 0 },
-    { "MedicalSystem::applyHit",     kAobApplyHit,      sizeof(kAobApplyHit),      14, (const void*)&Hook_MedicalSystemApplyHit,     NULL, NULL, {0}, 0 },
-    { "MedicalSystem::applyDamage",  kAobApplyDamage,   sizeof(kAobApplyDamage),   15, (const void*)&Hook_MedicalSystemApplyDamage,  NULL, NULL, {0}, 0 },
-    { "MedicalSystem::update",       kAobMedUpdate,     sizeof(kAobMedUpdate),     17, (const void*)&Hook_MedicalSystemUpdate,       NULL, NULL, {0}, 0 },
-    { "MedicalSystem::getGUIData",   kAobMedGetGUIData, sizeof(kAobMedGetGUIData), 14, (const void*)&Hook_MedicalSystemGetGUIData,   NULL, NULL, {0}, 0 },
-    { "DatapanelGUI::setHealthText", kAobSetHealthText, sizeof(kAobSetHealthText), 18, (const void*)&Hook_DatapanelSetHealthText,    NULL, NULL, {0}, 0 }
+    { "Character::hitBy",                kAobHitBy,               sizeof(kAobHitBy),               18, (const void*)&Hook_CharacterHitBy,                NULL, NULL, {0}, 0 },
+    { "Character::hitByHarpoon",         kAobHitByHarpoon,        sizeof(kAobHitByHarpoon),        20, (const void*)&Hook_CharacterHitByHarpoon,         NULL, NULL, {0}, 0 },
+    { "MedicalSystem::applyHit",         kAobApplyHit,            sizeof(kAobApplyHit),            14, (const void*)&Hook_MedicalSystemApplyHit,         NULL, NULL, {0}, 0 },
+    { "MedicalSystem::applyDamage",      kAobApplyDamage,         sizeof(kAobApplyDamage),         15, (const void*)&Hook_MedicalSystemApplyDamage,      NULL, NULL, {0}, 0 },
+    { "MedicalSystem::update",           kAobMedUpdate,           sizeof(kAobMedUpdate),           17, (const void*)&Hook_MedicalSystemUpdate,           NULL, NULL, {0}, 0 },
+    { "MedicalSystem::getGUIData",       kAobMedGetGUIData,       sizeof(kAobMedGetGUIData),       14, (const void*)&Hook_MedicalSystemGetGUIData,       NULL, NULL, {0}, 0 },
+    { "DatapanelGUI::setHealthText",     kAobSetHealthText,       sizeof(kAobSetHealthText),       18, (const void*)&Hook_DatapanelSetHealthText,        NULL, NULL, {0}, 0 },
+    { "CombatClass::addIncomingAttacker", kAobAddIncomingAttacker, sizeof(kAobAddIncomingAttacker), 15, (const void*)&Hook_CombatAddIncomingAttacker,  NULL, NULL, {0}, 0 }
 };
 
 // ---------------------------------------------------------------------------
@@ -886,8 +914,9 @@ static void RemoveAllHooks(void) {
     g_origApplyHit      = NULL;
     g_origApplyDamage   = NULL;
     g_origMedUpdate     = NULL;
-    g_origMedGetGUIData = NULL;
-    g_origSetHealthText = NULL;
+    g_origMedGetGUIData       = NULL;
+    g_origSetHealthText       = NULL;
+    g_origAddIncomingAttacker = NULL;
 }
 
 // ---------------------------------------------------------------------------
@@ -907,9 +936,9 @@ static void InitializePlugin(const char* entrySource) {
     LoadConfig(iniPath, sizeof(iniPath));
     OpenLogFile(exeDir);
 
-    LogMsg("ImmortalBody v1.1 loaded via %s", entrySource);
+    LogMsg("ImmortalBody v1.2 loaded via %s", entrySource);
     LogMsg("Config source: %s", iniPath);
-    LogMsg("Params: Enabled=%d RaceStringID='%s' LowHP=%.2f/%.2f RangedImm=%d Cap=%.1fs/%.2f Spring=%.2f/%.2f hold=%.1fs decay=%.1fs Empower=%dcy/%.2fx/%.2fh EnableHUD=%d HUDGap=%d",
+    LogMsg("Params: Enabled=%d RaceStringID='%s' LowHP=%.2f/%.2f RangedImm=%d Cap=%.1fs/%.2f Spring=%.2f/%.2f hold=%.1fs decay=%.1fs Empower=%dcy/%.2fx/%.2fh EnableHUD=%d HUDWidth=%d",
            g_cfg.enabled, g_cfg.raceStringID,
            g_cfg.lowHpThreshold, g_cfg.lowHpLifestealRatio,
            g_cfg.rangedImmunity,
@@ -917,7 +946,7 @@ static void InitializePlugin(const char* entrySource) {
            g_cfg.springHealPerStack, g_cfg.springDmgPerStack,
            g_cfg.springHoldSeconds, g_cfg.springDecayDuration,
            g_cfg.cyclesForEmpower, g_cfg.empoweredDmgMult, g_cfg.empoweredHealRatio,
-           g_cfg.enableHUD, g_cfg.hudGapSpaces);
+           g_cfg.enableHUD, g_cfg.hudWidthSpaces);
 
     if (!g_cfg.enabled) {
         LogMsg("Disabled by configuration; no hooks installed.");
@@ -973,7 +1002,15 @@ static void InitializePlugin(const char* entrySource) {
         }
     }
 
-    LogMsg("Hooks installed cleanly (core=%zu, hud=%d).", kCoreHooks, hudOk ? 2 : 0);
+    int alertOk = 0;
+    if (InstallOneHook(&g_hooks[7])) {
+        g_origAddIncomingAttacker = (CombatAddIncomingAttackerFn)(void*)g_hooks[7].trampoline;
+        alertOk = 1;
+    } else {
+        LogMsg("WARNING: Incoming-attack-alert hook failed; dodge-whiff refresh disabled.");
+    }
+
+    LogMsg("Hooks installed cleanly (core=%zu, hud=%d, alert=%d).", kCoreHooks, hudOk ? 2 : 0, alertOk);
     InterlockedExchange(&g_initState, 2);
 }
 

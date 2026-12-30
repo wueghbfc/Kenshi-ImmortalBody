@@ -20,14 +20,14 @@
 4. **【生】【恒】【春】受击轮转**（初始为「生」）：每次有效受击按顺序切换一次状态——
    - **生**：自身承受锁伤后的伤害，并向攻击者反弹等量伤害（护甲后、锁伤前）。
    - **恒**：完全免除本次伤害（不消耗 3 秒锁伤），并将护甲后伤害等量转化为**全肢体**生命恢复。
-   - **春**：叠加 `1` 层无上限增益，每层每秒恢复全肢体 `5%` 最大生命值并提供 `+10%` 近战伤害；**任何受到的攻击**（含格挡、闪避、远程免疫）都会刷新 `10` 秒计时，超过 `10` 秒未受攻击后在后续 `10` 秒内线性削减至 `0`（即每秒削减总体增益的 `10%`）。
+   - **春**：叠加 `1` 层无上限增益，每层每秒恢复全肢体 `5%` 最大生命值并提供 `+10%` 近战伤害；**任何受到的攻击**（含格挡、闪避导致挥空、远程免疫）都会刷新 `10` 秒计时（按游戏 `1` 倍速秒数计，`2` 倍速为现实 `5` 秒），超过 `10` 秒未受攻击后在后续 `10` 秒内线性削减至 `0`（即每秒削减总体增益的 `10%`）。
 5. **三轮圆满蓄势一击**：每完成 `3` 次轮转（`9` 次有效受击），下一次未格挡的近战攻击伤害额外增加 `100%`（与「春」乘算），且造成的伤害 `100%` 恢复至全肢体（可与低血吸血叠加至 `150%`）。格挡或闪避**不消耗**充能。
-6. **原生状态栏 HUD**：直接复用角色面板原本的 `"正常"` 文本框（`HealthText`），无需额外覆盖层或自定义 MyGUI 控件——左侧以深色文字显示当前境界（`生`/`恒`/`春`），右侧显示「春」层数（保留 `1` 位小数），三轮蓄势就绪时居中显示 `★`，鼠标悬停可查看完整中文详情。
+6. **原生状态栏 HUD**：直接复用角色面板原本的 `"正常"` 文本框（`HealthText`），无需额外覆盖层或自定义 MyGUI 控件——三栏贴边固定宽度布局：**左边缘**以深色文字显示当前境界（`生`/`恒`/`春`，三轮满蓄紧挨右侧显示 `★`），**正中间**保留原版状态文字及颜色（如 `"正常"`、昏迷、濒死等），**右边缘**显示「春」层数（保留 `1` 位小数，二/三位数自动向中间收缩），鼠标悬停可查看完整中文详情。
 
 ## 安装方式（二选一）
 
 - **零前置原版玩家（推荐）**：
-  1. 下载 [Latest Release](https://github.com/wueghbfc/Kenshi-ImmortalBody/releases/latest) 中的 `ImmortalBody-v1.1.zip`。
+  1. 下载 [Latest Release](https://github.com/wueghbfc/Kenshi-ImmortalBody/releases/latest) 中的 `ImmortalBody-v1.2.zip`。
   2. 将压缩包内的 `ImmortalBody/` 文件夹解压到 `<Kenshi>\mods\` 目录下。
   3. 双击运行 `mods\ImmortalBody\Install_Uninstall_Standalone.bat`，输入 `1` 安装（输入 `2` 可卸载；或手动将 `ImmortalBody.dll` 和 `ImmortalBody.ini` 复制到游戏根目录，并在 `Plugins_x64.cfg` 末尾添加一行 `Plugin=ImmortalBody`）。
   4. 启动 Kenshi 启动器，在 Mod 列表中勾选 `ImmortalBody.mod`。
@@ -37,7 +37,7 @@
 
 编辑游戏根目录（或 Mod 目录）下的 `ImmortalBody.ini` 可开关插件/机制、调整参数及原生 HUD：
 - `EnableHUD=1`：开关 `"正常"` 框内的原生 HUD（`0` 关闭）。
-- `HUDGapSpaces=14`：调整左右文字间距（`2..40`）。
+- `HUDWidthSpaces=38`：调整状态栏三栏贴边总宽度（`16..60`，单位为空格数）。
 - `EnableLogging=1`：是否在游戏根目录生成 `ImmortalBody.log`。
 
 ## 可选战斗动作补丁（`optional/ImmortalBody_AnimPatch/`）
@@ -60,7 +60,8 @@
 | `MedicalSystem::applyDamage` | `0x14064f300` | 生/恒/春结算、3 秒单部位锁伤与「生」反伤 |
 | `MedicalSystem::update` | `0x140652000` | 游戏时间推进、「春」回血与延迟线性衰减 |
 | `MedicalSystem::getGUIData` | `0x14088a8f0` | 记录当前选中角色（供原生 HUD 读取） |
-| `DatapanelGUI::setHealthText` | `0x140721960` | 复用原生 `"正常"` 框显示状态、层数与悬停详情 |
+| `DatapanelGUI::setHealthText` | `0x140721960` | 复用原生 `"正常"` 框显示三栏贴边状态、原版状态文字、层数与悬停详情 |
+| `CombatClass::addIncomingAttacker` | `0x14060bcf0` | 敌人发起近战攻击预警（即使武术闪避出框挥空也刷新「春」`10` 秒计时） |
 
 开源协议：[MIT](LICENSE)。
 
@@ -88,14 +89,14 @@ A custom race mod (**不灭之躯 / ImmortalBody**) and dual-mode native x64 mec
 4. **生 / 恒 / 春 Three-State Cycle** (starts at `生` / Sheng):
    - **生 (Sheng)**: Takes capped damage and reflects `100%` of post-armor (pre-cap) damage back to the attacker.
    - **恒 (Heng)**: Negates incoming damage completely (does not consume the 3s cap) and heals **all limbs** by `100%` of post-armor damage.
-   - **春 (Chun)**: Gains `+1` uncapped stack; each stack heals all limbs by `5%` max HP/s and boosts melee damage by `+10%`. **Any incoming attack** (including blocked/dodged melee and immune ranged hits) resets the `10s` hold timer; after `10s` without being attacked, stacks decay linearly to `0` over the next `10s`.
+   - **春 (Chun)**: Gains `+1` uncapped stack; each stack heals all limbs by `5%` max HP/s and boosts melee damage by `+10%`. **Any incoming attack** (including blocked swings, dodged whiffs via `CombatClass::addIncomingAttacker`, and immune ranged hits) resets the `10s` hold timer (`1x` game-time seconds; `5s` real time at `2x` speed). After `10s` without being attacked, stacks decay linearly to `0` over the next `10s`.
 5. **3-Cycle Empowered Strike**: Every `3` full cycles (`9` effective hits), the next unblocked melee hit deals `2.0x` pre-armor damage (multiplicative with Spring) and heals **all limbs** for `100%` of actual dealt damage (stacks additively with low-HP lifesteal to `150%`). Blocked/dodged swings preserve the charge.
-6. **Native HealthText HUD**: Reuses Kenshi's native `"正常"` status box (`DatapanelGUI + 0x1c0`) with zero extra overlays — shows colored state (`生`/`恒`/`春`) on the left, Spring stacks (`%.1f`) on the right, `★` centered when empowered, and a full Chinese tooltip on hover.
+6. **Native HealthText HUD**: Reuses Kenshi's native `"正常"` status box (`DatapanelGUI + 0x1c0`) as a pinned 3-column layout with zero extra overlays — **left edge** shows colored state (`生`/`恒`/`春`, plus `★` immediately beside it when empowered), **center** preserves the original vanilla status text and color (`"正常"`, KO, dying, etc.), **right edge** shows Spring stacks (`%.1f`, growing inward toward the center for 2-/3-digit counts), and hover displays a full Chinese tooltip.
 
 ### Installation (pick one)
 
 - **Standalone (zero requirements, recommended)**:
-  1. Download `ImmortalBody-v1.1.zip` from the [Latest Release](https://github.com/wueghbfc/Kenshi-ImmortalBody/releases/latest).
+  1. Download `ImmortalBody-v1.2.zip` from the [Latest Release](https://github.com/wueghbfc/Kenshi-ImmortalBody/releases/latest).
   2. Extract `ImmortalBody/` into `<Kenshi>\mods\`.
   3. Run `mods\ImmortalBody\Install_Uninstall_Standalone.bat` and enter `1` (`2` to uninstall), or manually copy `ImmortalBody.dll` + `ImmortalBody.ini` to the Kenshi root and append `Plugin=ImmortalBody` to `Plugins_x64.cfg`.
   4. Enable `ImmortalBody.mod` in the Kenshi launcher.
@@ -103,7 +104,7 @@ A custom race mod (**不灭之躯 / ImmortalBody**) and dual-mode native x64 mec
 
 ### Configuration (`ImmortalBody.ini`)
 
-Edit `ImmortalBody.ini` to tune mechanics, toggle `EnableHUD=1` / `HUDGapSpaces=14`, or disable `EnableLogging=1`.
+Edit `ImmortalBody.ini` to tune mechanics, toggle `EnableHUD=1`, adjust `HUDWidthSpaces=38` (`16..60`), or disable `EnableLogging=1`.
 
 ### Optional Animation Patch (`optional/ImmortalBody_AnimPatch/`)
 

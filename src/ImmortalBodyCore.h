@@ -73,7 +73,9 @@ enum KenshiOffsets {
     OFF_PART_BASE_MAX_HP   = 0x54,  // HealthPartStatus -> float baseMaxHP
     OFF_PART_AGE_SCALE     = 0x58,  // HealthPartStatus -> float ageScale
     OFF_PART_HP_MULT       = 0x5C,  // HealthPartStatus -> float hpMult
-    OFF_PART_HEALTH_RATIO  = 0x60   // HealthPartStatus -> float healthRatio
+    OFF_PART_HEALTH_RATIO  = 0x60,  // HealthPartStatus -> float healthRatio
+
+    OFF_COMBAT_OWNER       = 0x188  // CombatClass -> Character* owner
 };
 
 // Lightweight view struct used by core helpers and unit tests
@@ -237,7 +239,7 @@ struct ImmortalConfig {
     float empoweredHealRatio;    // 1.00f (full-limb heal per point of dealt damage)
 
     int   enableHUD;             // 1 (native HealthText bar override)
-    int   hudGapSpaces;          // 14 (space padding between left state char and right stack count)
+    int   hudWidthSpaces;        // 38 (total target width in ASCII space units)
     int   enableLogging;         // 1
 };
 
@@ -265,7 +267,7 @@ static inline void InitDefaultConfig(ImmortalConfig* cfg) {
     cfg->empoweredHealRatio  = 1.00f;
 
     cfg->enableHUD           = 1;
-    cfg->hudGapSpaces        = 14;
+    cfg->hudWidthSpaces      = 38;
     cfg->enableLogging       = 1;
 }
 
@@ -550,10 +552,65 @@ static inline float ProcessOutgoingMeleeLanded(
 // ---------------------------------------------------------------------------
 // Native HealthText HUD Formatting Helpers (Kenshi DatapanelGUI::setHealthText)
 // ---------------------------------------------------------------------------
-static inline int ClampHudGapSpaces(int gapSpaces) {
-    if (gapSpaces < 2) return 2;
-    if (gapSpaces > 40) return 40;
-    return gapSpaces;
+static inline int ClampHudWidthSpaces(int widthSpaces) {
+    if (widthSpaces < 16) return 16;
+    if (widthSpaces > 60) return 60;
+    return widthSpaces;
+}
+
+static inline int IsMyGuiHexDigit(char c) {
+    return (c >= '0' && c <= '9') ||
+           (c >= 'a' && c <= 'f') ||
+           (c >= 'A' && c <= 'F');
+}
+
+static inline int StartsWithMyGuiColor(const char* s) {
+    if (!s || s[0] != '#') return 0;
+    for (int i = 1; i <= 6; ++i) {
+        if (!IsMyGuiHexDigit(s[i])) return 0;
+    }
+    return 1;
+}
+
+// Estimates rendered visual width in tenths of an ASCII space (calibrated to Kenshi's
+// HealthText box: inner width ~221px, 1 ASCII space ~5.57px = 10 units).
+// Skips MyGUI #RRGGBB color tags (0 width).
+static inline int MeasureMyGuiTextUnits(const char* s) {
+    if (!s) return 0;
+    int units = 0;
+    for (size_t i = 0; s[i] != '\0'; ) {
+        if (s[i] == '#') {
+            if (StartsWithMyGuiColor(s + i)) {
+                i += 7;
+                continue;
+            }
+            if (s[i + 1] == '#') {
+                units += 16;
+                i += 2;
+                continue;
+            }
+        }
+        unsigned char c = (unsigned char)s[i];
+        if (c >= 0x80) {
+            size_t adv = ((c & 0xE0) == 0xC0) ? 2 : ((c & 0xF0) == 0xE0) ? 3 : 4;
+            for (size_t k = 0; k < adv && s[i] != '\0'; ++k) ++i;
+            units += 25;
+            continue;
+        }
+        if (c == ' ') {
+            units += 10;
+        } else if (c >= '0' && c <= '9') {
+            units += 18;
+        } else if (c == '.' || c == ',' || c == ':' || c == ';' ||
+                   c == '!' || c == '|' || c == 'i' || c == 'l' ||
+                   c == 'I' || c == '\'') {
+            units += 9;
+        } else {
+            units += 16;
+        }
+        ++i;
+    }
+    return units;
 }
 
 static inline const char* GetCycleStateColoredTag(uint32_t cycleState) {
@@ -578,19 +635,20 @@ static inline const char* GetCycleStateNameUtf8(uint32_t cycleState) {
 }
 
 static inline void FillSpaces(char* dst, int count) {
+    if (count < 0) count = 0;
+    if (count > 64) count = 64;
     for (int i = 0; i < count; ++i) dst[i] = ' ';
     dst[count] = '\0';
 }
 
-// Formats Kenshi's native HealthText bar:
-//   Left:  生 / 恒 / 春 (colored ink for parchment background)
-//   Right: Spring stack count with 1 decimal place (%.1f)
-//   Mid:   Optional KO/dead origCaption, or ★ when 3-cycle empower is ready.
+// Formats Kenshi's native centered HealthText bar as a pinned 3-column layout:
+//   Left edge : 生 / 恒 / 春 (+ ★ immediately beside it when 3-cycle empower is ready)
+//   Center    : Original vanilla status caption (e.g. "正常", KO, etc., preserving color)
+//   Right edge: Spring stack count (%.1f), expanding inward as digits grow (2-/3-digit).
 static inline void FormatHealthTextCaption(
     const CharacterState* s,
-    int isUnconsciousOrDead,
     const char* origCaption,
-    int gapSpaces,
+    int hudWidthSpaces,
     char* outBuf,
     size_t outSize)
 {
@@ -600,28 +658,54 @@ static inline void FormatHealthTextCaption(
     float stacks = (s && isfinite(s->springStacks) && s->springStacks > 0.0f) ? s->springStacks : 0.0f;
     int empower = (s && s->empoweredReady) ? 1 : 0;
     const char* stateTag = GetCycleStateColoredTag(state);
-    int gap = ClampHudGapSpaces(gapSpaces);
 
-    if (isUnconsciousOrDead && origCaption && origCaption[0]) {
-        snprintf(outBuf, outSize, "%s  %s  #1A120B%.1f", stateTag, origCaption, stacks);
-        return;
+    char stackStr[32];
+    snprintf(stackStr, sizeof(stackStr), "%.1f", stacks);
+    int rightUnits = MeasureMyGuiTextUnits(stackStr);
+
+    char leftBuf[48];
+    int leftUnits;
+    if (empower) {
+        // ★ = UTF-8 \xE2\x98\x85
+        snprintf(leftBuf, sizeof(leftBuf), "%s#8A4B00\xE2\x98\x85", stateTag);
+        leftUnits = 50;
+    } else {
+        snprintf(leftBuf, sizeof(leftBuf), "%s", stateTag);
+        leftUnits = 25;
     }
 
-    if (empower) {
-        int leftGap = gap / 2;
-        int rightGap = gap - leftGap;
-        if (leftGap < 2) leftGap = 2;
-        if (rightGap < 2) rightGap = 2;
-        char ls[44], rs[44];
-        FillSpaces(ls, leftGap);
-        FillSpaces(rs, rightGap);
-        // ★ = UTF-8 \xE2\x98\x85
-        snprintf(outBuf, outSize, "%s%s#8A4B00\xE2\x98\x85%s#1A120B%.1f",
-                 stateTag, ls, rs, stacks);
+    int targetUnits = ClampHudWidthSpaces(hudWidthSpaces) * 10;
+    int halfTarget  = targetUnits / 2;
+
+    if (origCaption && origCaption[0]) {
+        int midUnits      = MeasureMyGuiTextUnits(origCaption);
+        int totalGapUnits = targetUnits - leftUnits - midUnits - rightUnits;
+        int totalSpaces   = (totalGapUnits >= 20) ? ((totalGapUnits + 5) / 10) : 2;
+        int leftGapUnits  = halfTarget - leftUnits - (midUnits / 2);
+        int leftSpaces    = (leftGapUnits >= 10) ? ((leftGapUnits + 5) / 10) : 1;
+        int rightSpaces   = totalSpaces - leftSpaces;
+        if (rightSpaces < 1) {
+            rightSpaces = 1;
+            leftSpaces  = (totalSpaces > 1) ? (totalSpaces - 1) : 1;
+        }
+        if (leftSpaces > 60) leftSpaces = 60;
+        if (rightSpaces > 60) rightSpaces = 60;
+
+        char ls[68], rs[68];
+        FillSpaces(ls, leftSpaces);
+        FillSpaces(rs, rightSpaces);
+
+        const char* midColorPrefix = StartsWithMyGuiColor(origCaption) ? "" : "#1A120B";
+        snprintf(outBuf, outSize, "%s%s%s%s%s#1A120B%s",
+                 leftBuf, ls, midColorPrefix, origCaption, rs, stackStr);
     } else {
-        char sp[44];
+        int totalGapUnits = targetUnits - leftUnits - rightUnits;
+        int gap = (totalGapUnits >= 20) ? ((totalGapUnits + 5) / 10) : 2;
+        if (gap > 60) gap = 60;
+
+        char sp[68];
         FillSpaces(sp, gap);
-        snprintf(outBuf, outSize, "%s%s#1A120B%.1f", stateTag, sp, stacks);
+        snprintf(outBuf, outSize, "%s%s#1A120B%s", leftBuf, sp, stackStr);
     }
 }
 

@@ -303,44 +303,84 @@ int main(void) {
         printf("[OK] Test 6: 9-hit empower charge, x2 multiplicative dmg, block keeps charge, 150%% stacked heal.\n");
     }
 
-    // 7. Native HealthText HUD formatting (left state char, right decimal stacks, optional star & tooltip)
+    // 7. Native HealthText HUD formatting (3-column pinned layout: left state+★, center orig, right inward-growing %.1f)
     {
+        auto countSpacesBetween = [](const char* s, const char* leftMarker, const char* rightMarker) -> int {
+            const char* p = strstr(s, leftMarker);
+            assert(p != NULL);
+            p += strlen(leftMarker);
+            const char* q = strstr(p, rightMarker);
+            assert(q != NULL);
+            int n = 0;
+            for (const char* cur = p; cur < q; ++cur) {
+                assert(*cur == ' ');
+                ++n;
+            }
+            return n;
+        };
+
         char cap[256];
         char tip[768];
+        const char* normalUtf8 = "\xE6\xAD\xA3\xE5\xB8\xB8"; // 正常
+        const char* dyingUtf8  = "\xE6\xBF\x92\xE6\xAD\xBB"; // 濒死
 
-        // Null state defaults to 生 and 0.0 with gap spaces
-        FormatHealthTextCaption(NULL, 0, "OK", 10, cap, sizeof(cap));
-        assert(strstr(cap, "#991100\xE7\x94\x9F") != NULL);
-        assert(strstr(cap, "          ") != NULL);
-        assert(strstr(cap, "#1A120B0.0") != NULL);
+        // Null state defaults to 生 on left, #1A120B正常 in center, #1A120B0.0 on right (14 / 12 spaces at width 38)
+        FormatHealthTextCaption(NULL, normalUtf8, 38, cap, sizeof(cap));
+        assert(strstr(cap, "#991100\xE7\x94\x9F") == cap);
+        assert(countSpacesBetween(cap, "#991100\xE7\x94\x9F", "#1A120B\xE6\xAD\xA3\xE5\xB8\xB8") == 14);
+        assert(countSpacesBetween(cap, "#1A120B\xE6\xAD\xA3\xE5\xB8\xB8", "#1A120B0.0") == 12);
         assert(strstr(cap, "\xE2\x98\x85") == NULL);
 
-        // 恒 state with decimal stack 11.4
+        // Stack growth: 4.0 -> 12.5 -> 123.4 keeps leftSpaces fixed (14) and shrinks ONLY rightSpaces (12 -> 10 -> 8)
         CharacterState st;
         InitCharacterState(&st, (void*)0x5555, (void*)0x6666);
+        st.cycleState = CYCLE_CHUN;
+        st.springStacks = 4.0f;
+        FormatHealthTextCaption(&st, normalUtf8, 38, cap, sizeof(cap));
+        assert(countSpacesBetween(cap, "#14661E\xE6\x98\xA5", "#1A120B\xE6\xAD\xA3\xE5\xB8\xB8") == 14);
+        assert(countSpacesBetween(cap, "#1A120B\xE6\xAD\xA3\xE5\xB8\xB8", "#1A120B4.0") == 12);
+
         st.cycleState = CYCLE_HENG;
-        st.springStacks = 11.4f;
+        st.springStacks = 12.5f;
         st.timeSinceLastAttack = 3.5f;
         st.completedCycles = 2;
-        FormatHealthTextCaption(&st, 0, "OK", 14, cap, sizeof(cap));
-        assert(strstr(cap, "#0A3D8F\xE6\x81\x92") != NULL);
-        assert(strstr(cap, "#1A120B11.4") != NULL);
+        FormatHealthTextCaption(&st, normalUtf8, 38, cap, sizeof(cap));
+        assert(strstr(cap, "#0A3D8F\xE6\x81\x92") == cap);
+        assert(countSpacesBetween(cap, "#0A3D8F\xE6\x81\x92", "#1A120B\xE6\xAD\xA3\xE5\xB8\xB8") == 14);
+        assert(countSpacesBetween(cap, "#1A120B\xE6\xAD\xA3\xE5\xB8\xB8", "#1A120B12.5") == 10);
 
-        // 春 state with empoweredReady=1 places ★ between 春 and 12.5
+        st.springStacks = 123.4f;
+        FormatHealthTextCaption(&st, normalUtf8, 38, cap, sizeof(cap));
+        assert(countSpacesBetween(cap, "#0A3D8F\xE6\x81\x92", "#1A120B\xE6\xAD\xA3\xE5\xB8\xB8") == 14);
+        assert(countSpacesBetween(cap, "#1A120B\xE6\xAD\xA3\xE5\xB8\xB8", "#1A120B123.4") == 8);
+
+        // Empowered ready=1 appends #8A4B00★ beside 春, shrinks ONLY leftSpaces (14 -> 12), keeps rightSpaces=10
         st.cycleState = CYCLE_CHUN;
         st.springStacks = 12.5f;
         st.empoweredReady = 1;
-        FormatHealthTextCaption(&st, 0, "OK", 14, cap, sizeof(cap));
-        assert(strstr(cap, "#14661E\xE6\x98\xA5") != NULL);
-        assert(strstr(cap, "#8A4B00\xE2\x98\x85") != NULL);
-        assert(strstr(cap, "#1A120B12.5") != NULL);
+        FormatHealthTextCaption(&st, normalUtf8, 38, cap, sizeof(cap));
+        assert(strstr(cap, "#14661E\xE6\x98\xA5#8A4B00\xE2\x98\x85") == cap);
+        assert(countSpacesBetween(cap, "#8A4B00\xE2\x98\x85", "#1A120B\xE6\xAD\xA3\xE5\xB8\xB8") == 12);
+        assert(countSpacesBetween(cap, "#1A120B\xE6\xAD\xA3\xE5\xB8\xB8", "#1A120B12.5") == 10);
 
-        // Unconscious/dead preserves original caption in middle
-        FormatHealthTextCaption(&st, 1, "\xE6\x98\x8F\xE8\xBF\xB7", 14, cap, sizeof(cap));
-        assert(strstr(cap, "\xE6\x98\x8F\xE8\xBF\xB7") != NULL);
-        assert(strstr(cap, "#1A120B12.5") != NULL);
+        // Vanilla colored status (#FF0000濒死) preserves its own color (no #1A120B prepended) and 0-width tag
+        char coloredDying[64];
+        snprintf(coloredDying, sizeof(coloredDying), "#FF0000%s", dyingUtf8);
+        st.empoweredReady = 0;
+        st.springStacks = 4.0f;
+        FormatHealthTextCaption(&st, coloredDying, 38, cap, sizeof(cap));
+        assert(strstr(cap, "#1A120B#FF0000") == NULL);
+        assert(countSpacesBetween(cap, "#14661E\xE6\x98\xA5", coloredDying) == 14);
+        assert(countSpacesBetween(cap, coloredDying, "#1A120B4.0") == 12);
+
+        // Empty origCaption falls back cleanly without crashing
+        FormatHealthTextCaption(&st, "", 38, cap, sizeof(cap));
+        assert(strstr(cap, "#14661E\xE6\x98\xA5") == cap);
+        assert(strstr(cap, "#1A120B4.0") != NULL);
 
         // Tooltip preserves origTooltip and appends state/stacks/regen/dmg/empower
+        st.springStacks = 12.5f;
+        st.empoweredReady = 1;
         FormatHealthTextTooltip(&st, &cfg, "Recovery rate: 10x", tip, sizeof(tip));
         assert(strstr(tip, "Recovery rate: 10x") != NULL);
         assert(strstr(tip, "12.5") != NULL);
@@ -355,7 +395,7 @@ int main(void) {
         FormatHealthTextTooltip(&st, &cfg, "", tip, sizeof(tip));
         assert(strstr(tip, "\xE8\xA1\xB0\xE5\x87\x8F\xE4\xB8\xAD") != NULL); // 衰减中
         assert(strstr(tip, "2/3") != NULL);
-        printf("[OK] Test 7: Native HealthText HUD caption & tooltip formatting.\n");
+        printf("[OK] Test 7: Native HealthText 3-column pinned HUD & tooltip formatting.\n");
     }
 
     printf("\n[ALL PASSED] ImmortalBody verification completed cleanly.\n");
